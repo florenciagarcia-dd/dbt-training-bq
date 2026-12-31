@@ -1,95 +1,81 @@
- -- with statement
-with orders as (
-    select *  from {{ source("jaffle_shop", "orders") }}
-),
+-- with statement
+with
+    orders as (select * from {{ ref("stg_jaffle_shop__orders") }}),
 
-customers as (
-    select * from {{ source("jaffle_shop", "customers") }}
-),
+    customers as (select * from {{ ref("stg_jaffle_shop__customers") }}),
 
-payment as (
-    select * from {{ source("stripe", "payment") }}
-),
+    payment as (select * from {{ ref("stg_stripe__payments") }}),
 
+    -- import CTEs
+    done_payments as (
+        select
+            order_id,
+            max(created_date) as payment_finalized_date,
+            sum(amount_usd) as total_amount_paid
+        from payment
+        where payment_status <> 'fail'
+        group by 1
+    ),
 
- -- import CTEs
-p as (
-    select
-        orderid as order_id,
-        max(created) as payment_finalized_date,
-        sum(amount) / 100.0 as total_amount_paid
-    from payment
-    where status <> 'fail'
-    group by 1
-),
+    paid_orders as (
+        select
+            orders.order_id,
+            orders.customer_id,
+            orders.order_placed_at,
+            orders.order_status,
 
-x as (
-select 
-    p.order_id, 
-    sum(t2.total_amount_paid) as clv_bad
-from paid_orders p
-left join
-    paid_orders t2
-    on p.customer_id = t2.customer_id
-    and p.order_id >= t2.order_id
-group by 1
-order by p.order_id
-), 
+            done_payments.total_amount_paid,
+            done_payments.payment_finalized_date,
 
-paid_orders as (
-    select
-        orders.id as order_id,
-        orders.user_id as customer_id,
-        orders.order_date as order_placed_at,
-        orders.status as order_status,
-        p.total_amount_paid,
-        p.payment_finalized_date,
-        c.first_name as customer_first_name,
-        c.last_name as customer_last_name
-    from orders
-    left join  p
-        on orders.id = p.order_id
-    left join customers as c 
-        on orders.user_id = c.id
-),
+            customers.first_name as customer_first_name,
+            customers.last_name as customer_last_name
+        from orders
+        left join done_payments on orders.order_id = done_payments.order_id
+        left join customers on orders.customer_id = customers.customer_id
+        order by customer_id
+    ),
 
-customer_orders as (
-    select
-        c.id as customer_id,
-        min(order_date) as first_order_date,
-        max(order_date) as most_recent_order_date,
-        count(orders.id) as number_of_orders
-    from customers as c
-    left join
-        orders on orders.user_id = c.id
-    group by 1
-),
+    -- final CTE
+    final as (
+        select
+            p.order_id,
+            p.customer_id,
+            p.order_placed_at,
+            p.order_status,
+            p.total_amount_paid,
+            p.payment_finalized_date,
+            p.customer_first_name,
+            p.customer_last_name,
 
--- logical CTEs
+            row_number() over (order by p.order_id) as transaction_seq,
+            row_number() over (
+                partition by p.customer_id order by p.order_id
+            ) as customer_sales_seq,
 
+            case
+                when
+                    (
+                        rank() over (
+                            partition by p.customer_id
+                            order by p.order_placed_at, p.order_id
+                        )
+                        = 1
+                    )
+                then 'new'
+                else 'return'
+            end as nvsr,
 
--- final CTE
-final as (
-    select
-p.*,
-row_number() over (order by p.order_id) as transaction_seq,
-row_number() over (
-    partition by customer_id order by p.order_id
-) as customer_sales_seq,
-case
-    when c.first_order_date = p.order_placed_at then 'new' else 'return'
-end as nvsr,
-x.clv_bad as customer_lifetime_value,
-c.first_order_date as fdos
-from paid_orders p
-left join customer_orders as c using (customer_id)
-left outer join x
-on x.order_id = p.order_id
-order by order_id
+            sum(p.total_amount_paid) over (
+                partition by p.customer_id
+                order by p.order_placed_at
+            ) as customer_lifetime_value,
 
-)
+            min(p.order_placed_at) over (partition by p.customer_id) as fdos
+        from paid_orders p
+        order by customer_id, order_id
+
+    )
 
 -- simple select statement
-
-select * from final
-
+select *
+from final

@@ -1,9 +1,9 @@
 select
- ID as payment_id,
- ORDERID as order_id,
- AMOUNT / 100 as amount,
- CREATED,
- PAYMENTMETHOD as payment_method,
- STATUS as payment_status
+    id as payment_id,
+    orderid as order_id,
+    amount / 100.0 as amount_usd,
+    created as created_date,
+    paymentmethod as payment_method,
+    status as payment_status
 
- FROM {{ source('stripe', 'payment') }}
+from {{ source("stripe", "payment") }}
